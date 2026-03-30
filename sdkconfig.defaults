@@ -1,0 +1,7 @@
+# WDT Configuration
+# Increase timeout to prevent spurious panics
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=15
+
+# Disable IDLE task WDT for CPU1 to prevent panics when loop is not scheduled
+# This is a workaround for Arduino framework not scheduling loop() frequently
+CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1=n
