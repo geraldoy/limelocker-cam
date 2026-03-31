@@ -184,3 +184,19 @@ void nvs_config_set_uxga_fail_count(uint32_t count) {
 uint32_t nvs_config_get_uxga_fail_count() {
     return s_uxga_fail_count;
 }
+
+const char* nvs_config_get_mqtt_user() {
+    return s_config.mqtt_user;
+}
+
+const char* nvs_config_get_mqtt_pass() {
+    return s_config.mqtt_pass;
+}
+
+uint32_t nvs_config_get_brownout_count() {
+    return s_brownout_count;
+}
+
+uint32_t nvs_config_get_wdt_reboot_count() {
+    return s_wdt_reboot_count;
+}

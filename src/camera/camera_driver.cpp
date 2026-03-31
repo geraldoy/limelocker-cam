@@ -1,7 +1,10 @@
 #include "camera_driver.h"
 #include "motion_detect.h"
+#include "exif_embed.h"
 #include "sd_writer.h"
 #include "../config.h"
+#include "../core/nvs_config.h"
+#include "../network/ntp_sync.h"
 #include <esp_task_wdt.h>
 #include <driver/gpio.h>
 #include <time.h>
@@ -233,6 +236,45 @@ static void do_evidence_capture(const char* camera_id, const char* booking_id, i
     result.timestamp = timestamp;
 
     if (fb) {
+        // Step 7: EXIF embed in PSRAM buffer before SD write (Story 3.1)
+        char ts_buf[32];
+        if (ntp_is_synced()) {
+            ntp_format_iso8601(ts_buf, sizeof(ts_buf));
+        } else {
+            log_w("EXIF using RTC time, NTP not synced");
+            struct tm ti;
+            if (getLocalTime(&ti, 10)) {
+                strftime(ts_buf, sizeof(ts_buf), "%Y:%m:%d %H:%M:%S", &ti);
+            } else {
+                strcpy(ts_buf, "2026:01:01 00:00:00");
+            }
+        }
+
+        static int s_exif_log_count = 0;
+        unsigned long exif_start = micros();
+
+        size_t jpeg_len = fb->len;
+        // PSRAM frame buffer has capacity beyond current len (fb->buf is in PSRAM)
+        // Safe headroom: EXIF adds ~300 bytes, PSRAM buffers are 200-400KB
+        bool exif_ok = exif_embed(fb->buf, &jpeg_len, fb->len + 1024,
+                                  camera_id, nvs_config_get_locker_id(),
+                                  booking_id, ts_buf, FIRMWARE_VERSION);
+
+        unsigned long exif_us = micros() - exif_start;
+
+        if (exif_ok) {
+            size_t exif_added = jpeg_len - fb->len;
+            fb->len = jpeg_len;  // Update frame buffer length
+            if (s_exif_log_count < 10) {
+                log_i("EXIF embedded: %s %s %s (%u bytes added, %luus)",
+                      camera_id, nvs_config_get_locker_id(),
+                      booking_id ? booking_id : "", (uint32_t)exif_added, exif_us);
+                s_exif_log_count++;
+            }
+        } else {
+            log_w("EXIF embed failed — saving without EXIF");
+        }
+
         // SD write (Story 1.3): save to /capture/YYYY/MM/DD/
         bool saved = sd_writer_save(fb->buf, fb->len, camera_id,
                                     booking_id, &result);

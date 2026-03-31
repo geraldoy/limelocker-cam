@@ -21,26 +21,41 @@ static bool s_new_sd_alert = false;
 static uint64_t s_total_bytes = 0;
 static uint64_t s_used_bytes = 0;
 
+// NO_SD fallback: PSRAM ring buffer (FR29)
+#define PSRAM_RING_SLOTS    10
+#define PSRAM_SLOT_SIZE     (120 * 1024)  // 120KB max per UXGA JPEG
+
+typedef struct {
+    uint8_t* data;
+    size_t   len;
+    bool     occupied;
+} psram_slot_t;
+
+static psram_slot_t s_ring[PSRAM_RING_SLOTS];
+static int s_ring_head = 0;          // Next slot to write
+static bool s_ring_initialized = false;
+static unsigned long s_last_remount_attempt = 0;
+static const unsigned long REMOUNT_INTERVAL_MS = 30000;  // 30s
+static const char* s_camera_id_cache = NULL;  // Cached for re-mount
+
 // ============================================================
 // Board-specific SD mount
 // ============================================================
 
 static bool sd_mount() {
 #if HAS_SD_MMC
-    // AI-Thinker ESP32-CAM SD_MMC pin configuration
-    // CLK=GPIO14, CMD=GPIO15, D0=GPIO2 (1-bit mode, D1/D2/D3 not used)
-    log_i("SD_MMC mount: configuring pins with pull-ups...");
+    // E2 — SPI bus reset: mandatory on every boot to recover from hot-swap/brownout lockup
+    log_i("SD_MMC: SPI bus reset (gpio_reset_pin on GPIO %d, %d, %d)",
+          PIN_SD_DATA, PIN_SD_CLK, PIN_SD_CMD);
+    gpio_reset_pin((gpio_num_t)PIN_SD_DATA);  // GPIO 2
+    gpio_reset_pin((gpio_num_t)PIN_SD_CLK);   // GPIO 14
+    gpio_reset_pin((gpio_num_t)PIN_SD_CMD);   // GPIO 15
+    delay(100);  // E2: 100ms settle after reset
 
-    // Configure pins with internal pull-ups (critical for SD_MMC)
-    gpio_set_pull_mode((gpio_num_t)PIN_SD_CLK, GPIO_FLOATING);  // CLK no pull
-    gpio_set_pull_mode((gpio_num_t)PIN_SD_CMD, GPIO_PULLUP_ONLY);  // CMD needs pullup
-    gpio_set_pull_mode((gpio_num_t)PIN_SD_DATA, GPIO_PULLUP_ONLY);  // D0 needs pullup
-
-    log_i("SD_MMC: CLK=%d, CMD=%d, D0=%d (1-bit, 4MHz with pull-ups)",
+    log_i("SD_MMC: CLK=%d, CMD=%d, D0=%d (1-bit mode)",
           PIN_SD_CLK, PIN_SD_CMD, PIN_SD_DATA);
 
-    // Try 4MHz with pull-ups enabled
-    if (!SD_MMC.begin("/sdcard", true, false, 4000000)) {
+    if (!SD_MMC.begin("/sdcard", true)) {
         log_e("SD_MMC.begin() failed even with pull-ups (error 0x107)");
         log_e("Possible hardware issue: SD card slot or module defective");
         return false;
@@ -152,6 +167,84 @@ static void sd_check_marker(const char* camera_id) {
 }
 
 // ============================================================
+// NO_SD fallback: PSRAM ring buffer (FR29)
+// ============================================================
+
+static void ring_init() {
+    if (s_ring_initialized) return;
+
+    for (int i = 0; i < PSRAM_RING_SLOTS; i++) {
+        s_ring[i].data = (uint8_t*)ps_malloc(PSRAM_SLOT_SIZE);
+        s_ring[i].len = 0;
+        s_ring[i].occupied = false;
+        if (!s_ring[i].data) {
+            log_e("PSRAM ring: failed to allocate slot %d (%d bytes)", i, PSRAM_SLOT_SIZE);
+            // Partial allocation is OK — use whatever slots we got
+            break;
+        }
+    }
+    s_ring_initialized = true;
+    log_i("PSRAM ring buffer: %d slots x %dKB", PSRAM_RING_SLOTS, PSRAM_SLOT_SIZE / 1024);
+}
+
+static bool ring_save(const uint8_t* buf, size_t len) {
+    if (!s_ring_initialized) ring_init();
+
+    if (len > PSRAM_SLOT_SIZE) {
+        log_w("PSRAM ring: frame too large (%u > %d), skipping", len, PSRAM_SLOT_SIZE);
+        return false;
+    }
+
+    // Find next slot (circular — overwrite oldest if full)
+    psram_slot_t* slot = &s_ring[s_ring_head];
+    if (!slot->data) {
+        log_e("PSRAM ring: slot %d not allocated", s_ring_head);
+        return false;
+    }
+
+    if (slot->occupied) {
+        log_d("PSRAM ring: overwriting slot %d (oldest)", s_ring_head);
+    }
+
+    memcpy(slot->data, buf, len);
+    slot->len = len;
+    slot->occupied = true;
+
+    s_ring_head = (s_ring_head + 1) % PSRAM_RING_SLOTS;
+    log_d("PSRAM ring: saved %u bytes to slot %d", len, (s_ring_head - 1 + PSRAM_RING_SLOTS) % PSRAM_RING_SLOTS);
+    return true;
+}
+
+// Attempt SD re-mount (called periodically when in NO_SD mode)
+static bool sd_try_remount() {
+    unsigned long now = millis();
+    if (now - s_last_remount_attempt < REMOUNT_INTERVAL_MS) return false;
+    s_last_remount_attempt = now;
+
+    log_i("Attempting SD re-mount...");
+    if (sd_mount()) {
+        if (sd_health_check()) {
+            sd_check_marker(s_camera_id_cache ? s_camera_id_cache : "unknown");
+            // Create base directories
+            const char* capture_base = "/sdcard/capture";
+            const char* uploaded_base = "/sdcard/uploaded";
+#if HAS_SD_SPI
+            capture_base = "/capture";
+            uploaded_base = "/uploaded";
+#endif
+            SD_FS.mkdir(capture_base);
+            SD_FS.mkdir(uploaded_base);
+
+            s_sd_ok = true;
+            log_i("SD re-mount successful! Exiting NO_SD mode.");
+            return true;
+        }
+    }
+    log_w("SD re-mount failed — will retry in %lus", REMOUNT_INTERVAL_MS / 1000);
+    return false;
+}
+
+// ============================================================
 // Public API
 // ============================================================
 
@@ -159,16 +252,19 @@ bool sd_writer_init(const char* camera_id) {
     if (s_initialized) return s_sd_ok;
 
     s_initialized = true;
+    s_camera_id_cache = camera_id;  // Cache for re-mount attempts
 
     if (!sd_mount()) {
         s_sd_ok = false;
-        log_w("SD init failed — entering NO_SD mode (camera will work without SD)");
+        log_w("SD init failed — entering NO_SD mode (PSRAM ring buffer active)");
+        ring_init();
         return false;
     }
 
     if (!sd_health_check()) {
         s_sd_ok = false;
-        log_w("SD health check failed — entering NO_SD mode (SD needs format?)");
+        log_w("SD health check failed — entering NO_SD mode (PSRAM ring buffer active)");
+        ring_init();
         // Unmount to prevent repeated error spam
 #if HAS_SD_MMC
         SD_MMC.end();
@@ -198,8 +294,12 @@ bool sd_writer_init(const char* camera_id) {
 bool sd_writer_save(const uint8_t* buf, size_t len, const char* camera_id,
                     const char* booking_id, capture_result_t* result) {
     if (!s_sd_ok) {
-        log_w("SD not available — cannot save");
-        return false;
+        // NO_SD mode: try re-mount, fallback to PSRAM ring buffer
+        if (!sd_try_remount()) {
+            log_d("NO_SD mode: saving to PSRAM ring buffer");
+            return ring_save(buf, len);
+        }
+        // Re-mount succeeded — fall through to normal SD save
     }
 
     // Get current time for directory and filename
@@ -276,9 +376,78 @@ bool sd_writer_save(const uint8_t* buf, size_t len, const char* camera_id,
     return true;
 }
 
-void sd_writer_check_capacity() {
-    if (!s_sd_ok) return;
+// Helper: delete oldest .jpg files in a directory tree, return count deleted
+static int sd_delete_oldest_in(const char* base_path, bool only_untagged, int max_delete) {
+    int deleted = 0;
 
+    File root = SD_FS.open(base_path);
+    if (!root || !root.isDirectory()) return 0;
+
+    // Scan year directories (YYYY) — sorted ascending = oldest first
+    File year_dir = root.openNextFile();
+    while (year_dir && deleted < max_delete) {
+        if (!year_dir.isDirectory()) { year_dir = root.openNextFile(); continue; }
+
+        File month_dir_parent = SD_FS.open(year_dir.path());
+        File month_dir = month_dir_parent.openNextFile();
+        while (month_dir && deleted < max_delete) {
+            if (!month_dir.isDirectory()) { month_dir = month_dir_parent.openNextFile(); continue; }
+
+            File day_dir_parent = SD_FS.open(month_dir.path());
+            File day_dir = day_dir_parent.openNextFile();
+            while (day_dir && deleted < max_delete) {
+                if (!day_dir.isDirectory()) { day_dir = day_dir_parent.openNextFile(); continue; }
+
+                // Scan .jpg files in this day directory
+                File jpg_dir = SD_FS.open(day_dir.path());
+                File jpg_file = jpg_dir.openNextFile();
+                while (jpg_file && deleted < max_delete) {
+                    if (!jpg_file.isDirectory()) {
+                        String name = jpg_file.name();
+                        if (name.endsWith(".jpg")) {
+                            // If only_untagged, skip files with booking_id (3+ underscores)
+                            if (only_untagged) {
+                                int underscores = 0;
+                                for (unsigned int i = 0; i < name.length(); i++) {
+                                    if (name[i] == '_') underscores++;
+                                }
+                                // HH-MM-SS_camera_id.jpg = 1 underscore (untagged)
+                                // HH-MM-SS_camera_id_booking.jpg = 2+ underscores (tagged)
+                                if (underscores >= 2) {
+                                    jpg_file = jpg_dir.openNextFile();
+                                    continue;
+                                }
+                            }
+                            String path = jpg_file.path();
+                            jpg_file.close();
+                            if (SD_FS.remove(path.c_str())) {
+                                log_w("Cleanup: deleted %s", path.c_str());
+                                deleted++;
+                            }
+                            jpg_file = jpg_dir.openNextFile();
+                            continue;
+                        }
+                    }
+                    jpg_file = jpg_dir.openNextFile();
+                }
+                jpg_dir.close();
+
+                day_dir = day_dir_parent.openNextFile();
+            }
+            day_dir_parent.close();
+
+            month_dir = month_dir_parent.openNextFile();
+        }
+        month_dir_parent.close();
+
+        year_dir = root.openNextFile();
+    }
+    root.close();
+
+    return deleted;
+}
+
+static void sd_refresh_usage() {
 #if HAS_SD_MMC
     s_total_bytes = SD_MMC.totalBytes();
     s_used_bytes = SD_MMC.usedBytes();
@@ -286,14 +455,47 @@ void sd_writer_check_capacity() {
     s_total_bytes = SD.totalBytes();
     s_used_bytes = SD.usedBytes();
 #endif
+}
 
+void sd_writer_check_capacity() {
+    if (!s_sd_ok) return;
+
+    sd_refresh_usage();
     uint32_t used_pct = (s_total_bytes > 0) ? (s_used_bytes * 100 / s_total_bytes) : 0;
 
-    if (used_pct >= SD_CLEANUP_THRESHOLD_PCT) {
-        log_w("SD at %u%% capacity — cleanup needed", used_pct);
-        // TODO: Implement directory scan and oldest file deletion
-        // For now, log warning. Full cleanup in Story 3.2 (sd_reader on Core 1)
+    if (used_pct < SD_CLEANUP_THRESHOLD_PCT) return;
+
+    log_w("SD at %u%% capacity — starting cleanup (threshold: %d%%)",
+          used_pct, SD_CLEANUP_THRESHOLD_PCT);
+
+    // Phase 1: Delete oldest files in /uploaded/ first (already confirmed uploaded)
+    const char* uploaded_path = "/sdcard/uploaded";
+    const char* capture_path = "/sdcard/capture";
+#if HAS_SD_SPI
+    uploaded_path = "/uploaded";
+    capture_path = "/capture";
+#endif
+
+    int phase1_deleted = sd_delete_oldest_in(uploaded_path, false, 50);
+    log_i("Cleanup phase 1: deleted %d files from /uploaded/", phase1_deleted);
+
+    // Re-check capacity
+    sd_refresh_usage();
+    used_pct = (s_total_bytes > 0) ? (s_used_bytes * 100 / s_total_bytes) : 0;
+
+    if (used_pct < SD_CLEANUP_THRESHOLD_PCT) {
+        log_i("Cleanup complete — now at %u%%", used_pct);
+        return;
     }
+
+    // Phase 2: Delete oldest UNTAGGED files in /capture/ (no booking_id = less valuable)
+    int phase2_deleted = sd_delete_oldest_in(capture_path, true, 50);
+    log_i("Cleanup phase 2: deleted %d untagged files from /capture/", phase2_deleted);
+
+    sd_refresh_usage();
+    used_pct = (s_total_bytes > 0) ? (s_used_bytes * 100 / s_total_bytes) : 0;
+    log_i("Cleanup done — now at %u%% (%d + %d files deleted)",
+          used_pct, phase1_deleted, phase2_deleted);
 }
 
 bool sd_writer_is_ok() {

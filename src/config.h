@@ -64,7 +64,15 @@
 
 // Upload
 #define UPLOAD_HEAP_MIN             80000
-#define MBEDTLS_FRAGMENT_SIZE       4096
+#define UPLOAD_BACKOFF_INITIAL_MS   10000    // 10s initial retry
+#define UPLOAD_BACKOFF_MAX_MS       300000   // 5 min max retry
+#define UPLOAD_HTTP_TIMEOUT_MS      10000    // 10s HTTP timeout
+#define UPLOAD_UNTAGGED_DAILY_MAX   100
+
+// Supabase Storage (configure per deployment)
+#define SUPABASE_URL                "https://YOUR-PROJECT.supabase.co"
+#define SUPABASE_ANON_KEY           "YOUR-ANON-KEY"
+#define SUPABASE_STORAGE_BUCKET     "evidence"
 
 // Firmware
 #define FIRMWARE_VERSION            "1.0.0"
