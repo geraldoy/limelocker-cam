@@ -5,6 +5,7 @@
 #include "wifi_manager.h"
 #include "mqtt_client.h"
 #include "ntp_sync.h"
+#include "../web/mjpeg_server.h"
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 
@@ -282,6 +283,12 @@ void upload_manager_loop() {
         }
     }
 
+    // MJPEG stream guard: never TLS while streaming (E5)
+    if (mjpeg_server_is_streaming()) {
+        mjpeg_server_pause();
+        delay(50);  // Let current frame finish
+    }
+
     // Attempt upload (one per iteration)
     s_state = UPLOAD_IN_PROGRESS;
 
@@ -300,6 +307,9 @@ void upload_manager_loop() {
         s_backoff_ms = min(s_backoff_ms * 2, (unsigned long)UPLOAD_BACKOFF_MAX_MS);
         s_state = UPLOAD_BACKOFF;
     }
+
+    // Resume MJPEG stream after upload attempt
+    mjpeg_server_resume();
 }
 
 void upload_manager_queue_file(const char* filepath) {

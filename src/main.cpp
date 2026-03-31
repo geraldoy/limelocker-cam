@@ -12,7 +12,9 @@
 #include "network/mqtt_client.h"
 #include "network/ntp_sync.h"
 #include "network/upload_manager.h"
+#include "network/ota_manager.h"
 #include "web/ap_config_server.h"
+#include "web/mjpeg_server.h"
 
 QueueHandle_t g_capture_request_queue = NULL;
 QueueHandle_t g_capture_result_queue = NULL;
@@ -51,6 +53,10 @@ static void phase1_hardware_init() {
         // NOTE: SD format is disabled - requires smaller SD card or different card
         // Error 0x107 = SDMMC_HOST_TIMEOUT (card not responding)
     }
+
+    // 5b. OTA manager init: check SD card for firmware.bin + validate boot partition
+    // Runs before WiFi — SD OTA doesn't need network. May reboot if firmware found.
+    ota_manager_init();
 
     // 6. Camera init (E4: MUST be before WiFi — contiguous PSRAM allocation)
     if (!camera_driver_init()) {
@@ -91,6 +97,9 @@ static void phase1_hardware_init() {
 
     // 13. Initialize upload manager (scan pending, start upload loop)
     upload_manager_init();
+
+    // 14. Initialize MJPEG server (only in STA mode, not AP mode)
+    mjpeg_server_init();
 
     // 12. WDT setup for loopTask (Core 1)
     esp_task_wdt_add(NULL);
@@ -156,6 +165,12 @@ void loop() {
 
     // Upload manager loop (one upload per iteration, backoff)
     upload_manager_loop();
+
+    // OTA manager loop (check pending MQTT OTA when pipeline is idle)
+    ota_manager_loop();
+
+    // MJPEG server loop (handle streaming clients)
+    mjpeg_server_loop();
 
     // AP config server loop (only active in AP mode)
     ap_config_loop();

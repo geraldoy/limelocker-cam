@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LimeLocker-Cam Evidence Dashboard</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #f5f5f5; color: #333; }
+    .container { max-width: 1200px; margin: 0 auto; padding: 20px; }
+    h1 { color: #2d7d46; margin-bottom: 20px; }
+    .login-form { max-width: 400px; margin: 100px auto; background: #fff; padding: 40px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+    .login-form h2 { margin-bottom: 20px; text-align: center; color: #2d7d46; }
+    input, button { width: 100%; padding: 10px; margin: 8px 0; border: 1px solid #ddd; border-radius: 4px; font-size: 14px; }
+    button { background: #2d7d46; color: #fff; border: none; cursor: pointer; font-weight: bold; }
+    button:hover { background: #236b38; }
+    .header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    .header button { width: auto; padding: 8px 16px; }
+    .search-bar { display: flex; gap: 10px; margin-bottom: 24px; }
+    .search-bar input { flex: 1; }
+    .search-bar button { width: auto; padding: 10px 24px; }
+    .section { background: #fff; border-radius: 8px; padding: 20px; margin-bottom: 20px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+    .section h3 { margin-bottom: 12px; color: #555; }
+    .cameras-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 12px; }
+    .camera-card { border: 1px solid #e0e0e0; border-radius: 6px; padding: 12px; }
+    .camera-card .name { font-weight: bold; font-size: 16px; }
+    .camera-card .meta { font-size: 12px; color: #888; margin-top: 4px; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 11px; font-weight: bold; }
+    .badge.online { background: #d4edda; color: #155724; }
+    .badge.offline { background: #f8d7da; color: #721c24; }
+    .badge.tagged { background: #cce5ff; color: #004085; }
+    .results-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+    .photo-card { border: 1px solid #e0e0e0; border-radius: 6px; overflow: hidden; cursor: pointer; }
+    .photo-card img { width: 100%; height: 150px; object-fit: cover; background: #eee; }
+    .photo-card .info { padding: 8px; font-size: 12px; }
+    .photo-card .info .ts { font-weight: bold; }
+    .empty { text-align: center; padding: 40px; color: #888; }
+    .error { color: #dc3545; margin: 8px 0; }
+    #app { display: none; }
+  </style>
+</head>
+<body>
+
+<!-- Login Form -->
+<div id="login" class="login-form">
+  <h2>LimeLocker-Cam</h2>
+  <input type="email" id="email" placeholder="Email" autocomplete="email">
+  <input type="password" id="password" placeholder="Password" autocomplete="current-password">
+  <button onclick="doLogin()">Sign In</button>
+  <div id="login-error" class="error"></div>
+</div>
+
+<!-- Dashboard -->
+<div id="app" class="container">
+  <div class="header">
+    <h1>Evidence Dashboard</h1>
+    <button onclick="doLogout()">Logout</button>
+  </div>
+
+  <!-- Camera Status -->
+  <div class="section">
+    <h3>Cameras</h3>
+    <div id="cameras" class="cameras-grid"><div class="empty">Loading...</div></div>
+  </div>
+
+  <!-- Evidence Search -->
+  <div class="section">
+    <h3>Evidence Search</h3>
+    <div class="search-bar">
+      <input type="text" id="search-input" placeholder="Booking number (e.g., ML-4521)" onkeydown="if(event.key==='Enter')doSearch()">
+      <button onclick="doSearch()">Search</button>
+    </div>
+    <div id="results" class="results-grid"></div>
+  </div>
+</div>
+
+<script>
+  // Configure these for your Supabase project
+  const SUPABASE_URL = 'https://YOUR-PROJECT.supabase.co'
+  const SUPABASE_ANON_KEY = 'YOUR-ANON-KEY'
+
+  const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
+
+  // Check session on load
+  ;(async () => {
+    const { data: { session } } = await supabase.auth.getSession()
+    if (session) showDashboard()
+  })()
+
+  async function doLogin() {
+    const email = document.getElementById('email').value
+    const password = document.getElementById('password').value
+    const { error } = await supabase.auth.signInWithPassword({ email, password })
+    if (error) {
+      document.getElementById('login-error').textContent = error.message
+    } else {
+      showDashboard()
+    }
+  }
+
+  async function doLogout() {
+    await supabase.auth.signOut()
+    document.getElementById('app').style.display = 'none'
+    document.getElementById('login').style.display = 'block'
+  }
+
+  function showDashboard() {
+    document.getElementById('login').style.display = 'none'
+    document.getElementById('app').style.display = 'block'
+    loadCameras()
+    setInterval(loadCameras, 30000) // Refresh every 30s
+  }
+
+  async function loadCameras() {
+    const { data, error } = await supabase
+      .from('cameras')
+      .select('camera_id, last_heartbeat, status, config, locker_id, location')
+
+    const el = document.getElementById('cameras')
+    if (error || !data || data.length === 0) {
+      el.innerHTML = '<div class="empty">No cameras found</div>'
+      return
+    }
+
+    el.innerHTML = data.map(cam => {
+      const online = isOnline(cam.last_heartbeat)
+      const pending = cam.config?.pending_uploads || 0
+      const hb = cam.last_heartbeat ? new Date(cam.last_heartbeat).toLocaleString() : 'Never'
+      return `<div class="camera-card">
+        <div class="name">${cam.camera_id} <span class="badge ${online ? 'online' : 'offline'}">${online ? 'Online' : 'Offline'}</span></div>
+        <div class="meta">${cam.locker_id || ''} ${cam.location || ''}</div>
+        <div class="meta">Last heartbeat: ${hb}</div>
+        <div class="meta">Pending uploads: ${pending}</div>
+      </div>`
+    }).join('')
+  }
+
+  function isOnline(lastHeartbeat) {
+    if (!lastHeartbeat) return false
+    return (Date.now() - new Date(lastHeartbeat).getTime()) < 90000
+  }
+
+  async function doSearch() {
+    const query = document.getElementById('search-input').value.trim()
+    const el = document.getElementById('results')
+
+    if (!query) { el.innerHTML = '<div class="empty">Enter a booking number</div>'; return }
+
+    el.innerHTML = '<div class="empty">Searching...</div>'
+
+    const { data, error } = await supabase
+      .from('evidence_photos')
+      .select('*')
+      .eq('booking_id', query)
+      .order('captured_at', { ascending: false })
+
+    if (error) { el.innerHTML = `<div class="error">${error.message}</div>`; return }
+    if (!data || data.length === 0) { el.innerHTML = '<div class="empty">No evidence found for this booking</div>'; return }
+
+    el.innerHTML = data.map(photo => {
+      return `<div class="photo-card" onclick="viewPhoto('${photo.file_path}')">
+        <img src="" alt="Evidence" loading="lazy" id="thumb-${photo.id}">
+        <div class="info">
+          <div class="ts">${new Date(photo.captured_at).toLocaleString()}</div>
+          <div>${photo.camera_id} / ${photo.locker_id}</div>
+          <div>${photo.is_tagged ? '<span class="badge tagged">Tagged</span>' : 'Untagged'} ${photo.file_size ? Math.round(photo.file_size/1024) + 'KB' : ''}</div>
+        </div>
+      </div>`
+    }).join('')
+
+    // Load thumbnails via signed URLs
+    for (const photo of data) {
+      loadThumb(photo.id, photo.file_path)
+    }
+  }
+
+  async function loadThumb(id, filePath) {
+    const { data } = await supabase.storage.from('evidence').createSignedUrl(filePath, 300)
+    if (data?.signedUrl) {
+      const img = document.getElementById('thumb-' + id)
+      if (img) img.src = data.signedUrl
+    }
+  }
+
+  async function viewPhoto(filePath) {
+    const { data } = await supabase.storage.from('evidence').createSignedUrl(filePath, 300)
+    if (data?.signedUrl) window.open(data.signedUrl, '_blank')
+  }
+</script>
+</body>
+</html>
