@@ -8,6 +8,7 @@
 #include <FS.h>
 #include <LittleFS.h>
 #include <SD.h>
+#include <WiFi.h>
 
 // --- Module State ---
 static bool s_initialized = false;
@@ -154,40 +155,58 @@ static void handle_root() {
 }
 
 /**
- * @brief Handle POST /save - save configuration to NVS (AC: #4, #6)
+ * @brief Derive last-6 hex chars of MAC as uppercase string
+ */
+static String mac_last6() {
+    String mac = WiFi.macAddress();  // "24:62:AB:F8:8A:F4"
+    String raw = mac;
+    raw.replace(":", "");
+    return raw.substring(raw.length() - 6);  // "F88AF4"
+}
+
+/**
+ * @brief Handle POST /save - save configuration to NVS
+ * Only WiFi SSID + password are required. All other fields fall back to
+ * MAC-derived defaults if left blank, preserving existing NVS values.
  */
 static void handle_save() {
     log_i("Configuration save request received");
 
     // Parse form fields
-    String ssid = s_server->arg("wifi_ssid");
-    String pass = s_server->arg("wifi_password");
-    String broker = s_server->arg("mqtt_broker");
-    String mqtt_port = s_server->arg("mqtt_port");
+    String ssid     = s_server->arg("wifi_ssid");
+    String pass     = s_server->arg("wifi_password");
+    String broker   = s_server->arg("mqtt_broker");
     String mqtt_user = s_server->arg("mqtt_user");
     String mqtt_pass = s_server->arg("mqtt_password");
     String camera_id = s_server->arg("camera_id");
     String locker_id = s_server->arg("locker_id");
 
-    // Validate non-empty (AC: #4)
-    if (ssid.length() == 0 || pass.length() == 0 ||
-        broker.length() == 0 || mqtt_user.length() == 0 ||
-        mqtt_pass.length() == 0 || camera_id.length() == 0 ||
-        locker_id.length() == 0) {
-
-        log_w("Validation failed - empty fields");
+    // Only WiFi is required
+    if (ssid.length() == 0 || pass.length() == 0) {
+        log_w("Validation failed - WiFi SSID or password empty");
         s_server->send(400, "text/html",
             "<html><body><h1>Validation Error</h1>"
-            "<p>All fields are required.</p>"
+            "<p>WiFi network name and password are required.</p>"
             "<a href='/'>Go Back</a></body></html>");
         return;
     }
 
-    // Log what we're saving (without sensitive data)
-    log_i("Saving config: SSID='%s', Broker='%s', CameraID='%s', LockerID='%s'",
-          ssid.c_str(), broker.c_str(), camera_id.c_str(), locker_id.c_str());
+    // Apply defaults for optional fields if blank
+    String last6 = mac_last6();  // e.g. "F88AF4"
+    String last6_lower = last6;
+    last6_lower.toLowerCase();
 
-    // Save to NVS (AC: #6)
+    if (broker.length() == 0)    broker    = "mqtt.limelocker.com";
+    if (mqtt_user.length() == 0) mqtt_user = "cam-" + last6_lower;
+    if (mqtt_pass.length() == 0) mqtt_pass = "limecam-" + last6_lower;
+    if (camera_id.length() == 0) camera_id = "CAM-" + last6;
+    // locker_id may stay empty — will be set via MQTT configure command
+
+    // Log what we're saving (without passwords)
+    log_i("Saving config: SSID='%s', Broker='%s', CameraID='%s', LockerID='%s', MQTTUser='%s'",
+          ssid.c_str(), broker.c_str(), camera_id.c_str(), locker_id.c_str(), mqtt_user.c_str());
+
+    // Save to NVS — pass nullptr for locker_id if empty (preserve existing)
     bool success = nvs_config_save(
         ssid.c_str(),
         pass.c_str(),
@@ -195,7 +214,7 @@ static void handle_save() {
         mqtt_user.c_str(),
         mqtt_pass.c_str(),
         camera_id.c_str(),
-        locker_id.c_str()
+        locker_id.length() > 0 ? locker_id.c_str() : nullptr
     );
 
     if (!success) {

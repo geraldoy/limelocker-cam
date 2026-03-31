@@ -118,3 +118,14 @@ void mjpeg_server_resume() {
 bool mjpeg_server_is_streaming() {
     return s_client_count > 0 && !s_paused;
 }
+
+void mjpeg_server_stop() {
+    if (!s_initialized || !s_server) return;
+    log_i("MJPEG server stopping — freeing port 80");
+    s_server->stop();
+    delete s_server;
+    s_server = NULL;
+    s_initialized = false;
+    s_client_count = 0;
+    log_i("MJPEG server stopped");
+}

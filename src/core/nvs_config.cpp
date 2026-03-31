@@ -66,11 +66,35 @@ bool nvs_config_init() {
         }
     }
 
-    // Set default camera_id if empty
+    // Set default camera_id if empty (MAC-derived, e.g. CAM-F88AF4)
     if (s_config.camera_id[0] == '\0') {
-        snprintf(s_config.camera_id, sizeof(s_config.camera_id), "CAM-%06X",
-                 (uint32_t)(ESP.getEfuseMac() >> 16));
+        uint64_t mac = ESP.getEfuseMac();
+        uint8_t* m = (uint8_t*)&mac;
+        snprintf(s_config.camera_id, sizeof(s_config.camera_id),
+                 "CAM-%02X%02X%02X", m[3], m[4], m[5]);
         log_w("No camera_id in NVS — using default: %s", s_config.camera_id);
+    }
+
+    // Set default mqtt_broker if empty
+    if (s_config.mqtt_broker[0] == '\0') {
+        strncpy(s_config.mqtt_broker, "mqtt.limelocker.com", sizeof(s_config.mqtt_broker) - 1);
+        log_w("No mqtt_broker in NVS — using default: mqtt.limelocker.com");
+    }
+
+    // Set default mqtt_user/pass if empty (MAC-derived)
+    if (s_config.mqtt_user[0] == '\0') {
+        uint64_t mac = ESP.getEfuseMac();
+        uint8_t* m = (uint8_t*)&mac;
+        snprintf(s_config.mqtt_user, sizeof(s_config.mqtt_user),
+                 "cam-%02x%02x%02x", m[3], m[4], m[5]);
+        log_w("No mqtt_user in NVS — using default: %s", s_config.mqtt_user);
+    }
+    if (s_config.mqtt_pass[0] == '\0') {
+        uint64_t mac = ESP.getEfuseMac();
+        uint8_t* m = (uint8_t*)&mac;
+        snprintf(s_config.mqtt_pass, sizeof(s_config.mqtt_pass),
+                 "limecam-%02x%02x%02x", m[3], m[4], m[5]);
+        log_w("No mqtt_pass in NVS — using default (MAC-derived)");
     }
 
     s_initialized = true;

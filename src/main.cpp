@@ -172,7 +172,11 @@ void loop() {
     // MJPEG server loop (handle streaming clients)
     mjpeg_server_loop();
 
-    // AP config server loop (only active in AP mode)
+    // AP config server: start if entered AP mode via fallback, then run loop
+    if (wifi_get_state() == WIFI_STATE_AP_MODE && !ap_config_is_running()) {
+        mjpeg_server_stop();  // Free port 80 before AP config server starts
+        ap_config_init();
+    }
     ap_config_loop();
 
     // Heartbeat log every 5 seconds (debug: verify loop is running)

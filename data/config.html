@@ -1,8 +1,166 @@
 <!DOCTYPE html>
-<html>
-<head><title>LimeLocker-Cam Config</title></head>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LimeLocker-Cam Configuration</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 20px;
+        }
+        .container {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+            max-width: 500px;
+            width: 100%;
+            padding: 30px;
+        }
+        h1 { color: #333; margin-bottom: 10px; font-size: 24px; text-align: center; }
+        .subtitle { color: #666; text-align: center; margin-bottom: 25px; font-size: 14px; }
+        .form-group { margin-bottom: 16px; }
+        label { display: block; margin-bottom: 5px; color: #444; font-weight: 500; font-size: 14px; }
+        label .opt { font-weight: 400; color: #999; font-size: 12px; margin-left: 4px; }
+        input[type="text"], input[type="password"] {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid #ddd;
+            border-radius: 6px;
+            font-size: 14px;
+            transition: border-color 0.2s;
+        }
+        input:focus { outline: none; border-color: #667eea; }
+        input.optional { background: #fafafa; }
+        .section-title {
+            color: #667eea;
+            font-weight: 600;
+            margin-top: 22px;
+            margin-bottom: 14px;
+            padding-bottom: 6px;
+            border-bottom: 2px solid #f0f0f0;
+            font-size: 13px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+        .section-note { font-size: 12px; color: #888; margin-top: -10px; margin-bottom: 14px; }
+        button {
+            width: 100%;
+            padding: 14px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 6px;
+            font-size: 16px;
+            font-weight: 600;
+            cursor: pointer;
+            margin-top: 22px;
+        }
+        .info {
+            background: #f8f9fa;
+            padding: 12px 15px;
+            border-radius: 6px;
+            margin-bottom: 20px;
+            font-size: 13px;
+            color: #555;
+            line-height: 1.6;
+        }
+        .info strong { color: #333; }
+        .row { display: flex; gap: 10px; }
+        .row .form-group { flex: 1; }
+        .row .form-group.narrow { flex: 0 0 90px; }
+    </style>
+</head>
 <body>
-<h1>LimeLocker-Cam Configuration</h1>
-<p>Placeholder — full AP-mode config form implemented in Story 2.1</p>
+<div class="container">
+    <h1>LimeLocker-Cam</h1>
+    <p class="subtitle">Initial Configuration</p>
+
+    <div class="info">
+        <strong>Camera ID:</strong> <span id="cam-id">...</span><br>
+        <strong>MAC:</strong> <span id="mac">loading...</span>
+    </div>
+
+    <form action="/save" method="POST">
+
+        <div class="section-title">WiFi *</div>
+
+        <div class="form-group">
+            <label for="wifi_ssid">Network name (SSID)</label>
+            <input type="text" id="wifi_ssid" name="wifi_ssid" required autocomplete="off" placeholder="Your WiFi name">
+        </div>
+        <div class="form-group">
+            <label for="wifi_password">Password</label>
+            <input type="password" id="wifi_password" name="wifi_password" required placeholder="WiFi password">
+        </div>
+
+        <div class="section-title">MQTT</div>
+        <p class="section-note">Defaults work for most installations.</p>
+
+        <div class="row">
+            <div class="form-group">
+                <label for="mqtt_broker">Broker</label>
+                <input type="text" id="mqtt_broker" name="mqtt_broker" class="optional"
+                       value="mqtt.limelocker.com" placeholder="mqtt.limelocker.com">
+            </div>
+            <div class="form-group narrow">
+                <label for="mqtt_port">Port</label>
+                <input type="text" id="mqtt_port" name="mqtt_port" class="optional"
+                       value="1883" placeholder="1883">
+            </div>
+        </div>
+        <div class="form-group">
+            <label for="mqtt_user">Username <span class="opt">optional &mdash; auto if blank</span></label>
+            <input type="text" id="mqtt_user" name="mqtt_user" class="optional"
+                   autocomplete="off" placeholder="auto from MAC">
+        </div>
+        <div class="form-group">
+            <label for="mqtt_password">Password <span class="opt">optional &mdash; auto if blank</span></label>
+            <input type="password" id="mqtt_password" name="mqtt_password" class="optional"
+                   placeholder="auto from MAC">
+        </div>
+
+        <div class="section-title">Camera</div>
+        <p class="section-note">Camera ID defaults to MAC. Place/locker can be set via MQTT.</p>
+
+        <div class="form-group">
+            <label for="camera_id">Camera ID <span class="opt">optional &mdash; auto if blank</span></label>
+            <input type="text" id="camera_id" name="camera_id" class="optional"
+                   placeholder="CAM-XXXXXX (auto from MAC)">
+        </div>
+        <div class="form-group">
+            <label for="locker_id">Place Slug / Locker ID <span class="opt">set via MQTT later</span></label>
+            <input type="text" id="locker_id" name="locker_id" class="optional"
+                   placeholder="e.g. shopping-morumbi">
+        </div>
+
+        <button type="submit">Save &amp; Reboot</button>
+    </form>
+</div>
+
+<script>
+fetch('/mac')
+    .then(r => r.text())
+    .then(mac => {
+        document.getElementById('mac').textContent = mac;
+        var last6 = mac.replace(/:/g,'').slice(-6).toUpperCase();
+        var camId = 'CAM-' + last6;
+        document.getElementById('cam-id').textContent = camId;
+        var camInput = document.getElementById('camera_id');
+        var userInput = document.getElementById('mqtt_user');
+        if (!camInput.value) camInput.placeholder = camId + ' (auto)';
+        if (!userInput.value) userInput.placeholder = 'cam-' + last6.toLowerCase() + ' (auto)';
+    })
+    .catch(() => {
+        document.getElementById('mac').textContent = 'unavailable';
+        document.getElementById('cam-id').textContent = 'unknown';
+    });
+</script>
 </body>
 </html>

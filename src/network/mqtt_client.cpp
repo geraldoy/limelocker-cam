@@ -154,6 +154,42 @@ static void on_mqtt_command(const char* payload) {
             mqtt_publish_alert_event("CONFIG_UPDATED", details);
         }
 
+    } else if (strcmp(action, "configure") == 0) {
+        // Remote provisioning: set locker_id, camera_id, mqtt credentials
+        // Usage: {"action":"configure","locker_id":"shopping-morumbi"}
+        // Any field omitted = unchanged in NVS
+        const char* locker_id  = doc["locker_id"]  | (const char*)nullptr;
+        const char* camera_id  = doc["camera_id"]  | (const char*)nullptr;
+        const char* mqtt_user  = doc["mqtt_user"]  | (const char*)nullptr;
+        const char* mqtt_pass  = doc["mqtt_pass"]  | (const char*)nullptr;
+        const char* broker     = doc["mqtt_broker"] | (const char*)nullptr;
+
+        bool any = locker_id || camera_id || mqtt_user || mqtt_pass || broker;
+        if (!any) {
+            log_w("configure command: no fields provided");
+            return;
+        }
+
+        // Save only the provided fields (nvs_config_save skips null args)
+        nvs_config_save(nullptr, nullptr, broker, mqtt_user, mqtt_pass, camera_id, locker_id);
+
+        char details[128] = "configured:";
+        if (locker_id)  { strncat(details, " locker_id",  sizeof(details)-strlen(details)-1); }
+        if (camera_id)  { strncat(details, " camera_id",  sizeof(details)-strlen(details)-1); }
+        if (mqtt_user)  { strncat(details, " mqtt_user",  sizeof(details)-strlen(details)-1); }
+        if (mqtt_pass)  { strncat(details, " mqtt_pass",  sizeof(details)-strlen(details)-1); }
+        if (broker)     { strncat(details, " mqtt_broker", sizeof(details)-strlen(details)-1); }
+
+        log_i("Remote configure: %s", details);
+        mqtt_publish_alert_event("CONFIGURED", details);
+
+        // If MQTT credentials changed, restart to reconnect with new creds
+        if (mqtt_user || mqtt_pass || broker) {
+            log_i("MQTT credentials changed — scheduling restart");
+            nvs_config_flush();
+            s_restart_pending = true;
+        }
+
     } else if (strcmp(action, "ota") == 0) {
         // Task 6: OTA validation and queueing
         const char* url = doc["firmware_url"];
