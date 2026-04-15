@@ -4,3 +4,6 @@ compile_commands.json
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+
+# Test credentials — NEVER commit real WiFi/MQTT secrets
+test/embedded/test_secrets.h

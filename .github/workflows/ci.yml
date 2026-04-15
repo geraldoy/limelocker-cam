@@ -1,0 +1,200 @@
+# LimeLocker-Cam CI Pipeline
+# Stages: build-check → native-tests → burn-in → firmware-size-report
+#
+# Adapted for PlatformIO embedded C++ (no Node.js / Playwright)
+# Hardware tests (test/embedded/) are NOT run in CI — require physical ESP32-CAM
+#
+# Run time targets:
+#   build-check:   < 4 min
+#   native-tests:  < 1 min
+#   burn-in:       < 5 min (10 × 4s)
+#   total:         < 10 min
+
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  # Pin PlatformIO version for reproducibility
+  PIO_VERSION: "6.1.19"
+
+# ============================================================
+# JOB 1: build-check
+# Compile firmware for all supported boards — catches include errors,
+# missing symbols, and hardware-abstraction layer regressions.
+# ============================================================
+jobs:
+  build-check:
+    name: Build (${{ matrix.env }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        env:
+          - esp32cam
+          - tcamera_plus
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+          key: ${{ runner.os }}-pio-${{ hashFiles('platformio.ini', 'lib/**') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: pip install platformio==${{ env.PIO_VERSION }}
+
+      - name: Build ${{ matrix.env }}
+        run: pio run -e ${{ matrix.env }}
+
+      # Report firmware binary sizes (catches accidental bloat)
+      - name: Firmware size report
+        if: always()
+        run: |
+          echo "## Firmware Size — ${{ matrix.env }}" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          find .pio/build/${{ matrix.env }} -name "firmware.bin" -exec ls -lh {} \; >> $GITHUB_STEP_SUMMARY 2>/dev/null || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          pio run -e ${{ matrix.env }} --target size 2>/dev/null | tail -10 >> $GITHUB_STEP_SUMMARY || true
+
+  # ============================================================
+  # JOB 2: native-tests
+  # Run all 46 PlatformIO Unity native tests (no hardware needed).
+  # This is the primary quality gate — blocks merge on failure.
+  # Target: < 1 min
+  # ============================================================
+  native-tests:
+    name: Native Unit Tests
+    runs-on: ubuntu-latest
+    needs: build-check
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+          key: ${{ runner.os }}-pio-native-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-native-
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: pip install platformio==${{ env.PIO_VERSION }}
+
+      - name: Run native unit tests
+        run: pio test -e native_test -v
+
+      - name: Publish test summary
+        if: always()
+        run: |
+          echo "## Native Test Results" >> $GITHUB_STEP_SUMMARY
+          echo '```' >> $GITHUB_STEP_SUMMARY
+          pio test -e native_test 2>&1 | tail -20 >> $GITHUB_STEP_SUMMARY || true
+          echo '```' >> $GITHUB_STEP_SUMMARY
+
+  # ============================================================
+  # JOB 3: burn-in
+  # Run native tests 10× to catch non-deterministic failures.
+  # Only runs on PRs to main — not on every push.
+  # Embedded tests are deterministic (no I/O, no timing) so
+  # a single failure in burn-in = bug, not flakiness.
+  # Target: < 5 min
+  # ============================================================
+  burn-in:
+    name: Burn-In (10×)
+    runs-on: ubuntu-latest
+    needs: native-tests
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/.cache
+            ~/.platformio/packages
+          key: ${{ runner.os }}-pio-native-${{ hashFiles('platformio.ini') }}
+          restore-keys: |
+            ${{ runner.os }}-pio-native-
+            ${{ runner.os }}-pio-
+
+      - name: Install PlatformIO
+        run: pip install platformio==${{ env.PIO_VERSION }}
+
+      - name: Burn-in loop (10 iterations)
+        run: |
+          echo "## Burn-In Results" >> $GITHUB_STEP_SUMMARY
+          for i in $(seq 1 10); do
+            echo "🔥 Burn-in iteration $i/10"
+            if ! pio test -e native_test; then
+              echo "❌ FAILED on iteration $i — test suite is non-deterministic" >> $GITHUB_STEP_SUMMARY
+              exit 1
+            fi
+          done
+          echo "✅ All 10 burn-in iterations passed — test suite is deterministic" >> $GITHUB_STEP_SUMMARY
+
+  # ============================================================
+  # JOB 4: static-analysis (optional — runs in parallel with native-tests)
+  # cppcheck for common C/C++ bugs. Non-blocking (continue-on-error).
+  # Upgrade to blocking once baseline warnings are resolved.
+  # ============================================================
+  static-analysis:
+    name: Static Analysis (cppcheck)
+    runs-on: ubuntu-latest
+    continue-on-error: true  # Non-blocking until baseline established
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install cppcheck
+        run: sudo apt-get install -y cppcheck
+
+      - name: Run cppcheck
+        run: |
+          cppcheck \
+            --enable=warning,performance,portability \
+            --suppress=missingIncludeSystem \
+            --suppress=unknownMacro \
+            --error-exitcode=1 \
+            --inline-suppr \
+            -I src/ \
+            src/ 2>&1 | tee cppcheck-report.txt
+
+      - name: Upload cppcheck report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cppcheck-report
+          path: cppcheck-report.txt
+          retention-days: 30
