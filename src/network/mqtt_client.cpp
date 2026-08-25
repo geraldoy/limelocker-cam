@@ -22,7 +22,18 @@ static char s_topic_heartbeat[64];
 static char s_topic_evidence[64];
 static char s_topic_alert[64];
 static char s_topic_command_sub[64];
-static const char* S_TOPIC_DOOR_EVENT = "limelocker/+/door_event";
+// Vending (Epic Vending 5, Story 5.2) — 2026-08-25.
+//
+// ERA: "limelocker/+/door_event", como o tech spec de vending especifica na
+// FR26. Esse topico NAO PASSA na ACL do broker: infra/emqx/acl.conf (repo
+// limelocker2) so libera os namespaces `lime3/esp32/*` e `sm-locker/*`, com
+// `no_match = deny`. A subscricao levava deny em silencio — a camera conectava,
+// logava "Subscribed", e nunca recebia um unico door_event.
+//
+// O LimeLocker2 publica em sm-locker/door-event/<place_slug> desde a Story 2.4.
+// Este wildcard casa com isso e com a regra `sm-locker/+/+` ja existente, sem
+// exigir mudanca de broker.
+static const char* S_TOPIC_DOOR_EVENT = "sm-locker/door-event/+";
 
 // Graceful restart flag (Task 4)
 static bool s_restart_pending = false;
@@ -241,7 +252,7 @@ static void on_mqtt_message(char* topic, byte* payload, unsigned int length) {
     log_d("MQTT rx: %s (%u bytes)", topic, length);
 
     // Dispatch based on topic pattern
-    if (strstr(topic, "/door_event")) {
+    if (strstr(topic, "door-event") || strstr(topic, "/door_event")) {
         log_i("Door event received: %s", topic);
 
         // Parse booking event JSON
@@ -251,8 +262,17 @@ static void on_mqtt_message(char* topic, byte* payload, unsigned int length) {
             log_w("Invalid door_event JSON: %s", err.c_str());
         } else {
             booking_event_t event = {0};
+
+            // Vending (Story 5.2, FR27): o evento de venda traz sale_id em vez
+            // de booking_id. A foto vira BASELINE tagueada por sale_id — sem
+            // verificacao, sem contagem, sem discrepancia. FR28: o pipeline de
+            // verificacao visual e V5, nao V1. A camera aqui e seguranca, nao
+            // funcao: se ela estiver offline, a venda ja fechou do mesmo jeito.
+            const char* sid = doc["sale_id"];
             const char* bid = doc["booking_id"];
-            if (bid) strncpy(event.booking_id, bid, sizeof(event.booking_id) - 1);
+            const char* tag = sid ? sid : bid;
+            if (tag) strncpy(event.booking_id, tag, sizeof(event.booking_id) - 1);
+
             event.door = doc["door"] | 0;
             event.start_ts = doc["start_ts"] | (int64_t)0;
             event.end_ts = doc["end_ts"] | (int64_t)0;
@@ -260,6 +280,11 @@ static void on_mqtt_message(char* topic, byte* payload, unsigned int length) {
             if (lid) strncpy(event.locker_id, lid, sizeof(event.locker_id) - 1);
             event.received_at = (int64_t)time(NULL);
             event.matched = false;
+
+            if (sid) {
+                log_i("Vending baseline: sale=%s door=%u qty_expected=%d",
+                      sid, event.door, (int)(doc["qty_expected"] | 0));
+            }
 
             booking_matcher_on_booking(&event);
         }

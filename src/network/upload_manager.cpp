@@ -157,7 +157,7 @@ static bool do_upload(const char* filepath) {
     }
 
     // 3. Build Supabase Storage URL
-    char booking_id[32];
+    char booking_id[40];   // UUID de sale_id (36) + NUL — Story 5.2
     const char* filename = strrchr(filepath, '/');
     filename = filename ? filename + 1 : filepath;
 

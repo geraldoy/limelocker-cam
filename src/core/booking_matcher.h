@@ -4,7 +4,10 @@
 
 // Booking event from MQTT door_event
 typedef struct {
-    char booking_id[32];
+    // 40 e nao 32: o sale_id do vending (Story 5.2) e um UUID de 36 chars +
+    // NUL. Com 32 o strncpy truncava silenciosamente e a foto ficava tagueada
+    // com um id que nao casa com venda nenhuma no backend.
+    char booking_id[40];
     uint8_t door;
     int64_t start_ts;      // Epoch seconds
     int64_t end_ts;         // Epoch seconds
